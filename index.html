@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>IRF QI Tracker</title>
+  <style>
+    body { font-family: Arial, sans-serif; padding: 20px; max-width: 700px; margin: auto; }
+    h1 { font-size: 1.5em; }
+    .top-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 15px;
+    }
+    select, input[type="text"], input[type="date"], textarea, button {
+      padding: 5px;
+      font-size: 1em;
+    }
+    label {
+      margin-right: 10px;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .task { margin-bottom: 15px; }
+    .scores { display: flex; gap: 10px; margin-top: 5px; }
+    textarea {
+      width: 100%;
+      height: 120px;
+      margin-top: 10px;
+      font-family: monospace;
+      white-space: pre-wrap;
+    }
+    .section { border: 1px solid #ccc; padding: 10px; margin-top: 20px; border-radius: 5px; }
+    .checkbox-group label { display: inline-block; margin-right: 15px; }
+    #summaryOutput {
+      margin-top: 10px;
+      height: 140px;
+    }
+  </style>
+</head>
+<body>
+  <h1>IRF QI Tracker</h1>
+  
+  <div class="top-controls">
+    <label>Enter PIN: <input type="password" id="pinInput" /></label>
+    <button onclick="login()">Login</button>
+  </div>
+
+  <div id="app" style="display:none;">
+    <div class="top-controls">
+      <label>Room:
+        <select id="patientSelector"></select>
+      </label>
+      
+      <button onclick="resetRoomData()">Reset to Default</button>
+    </div>
+
+    <div class="top-controls">
+      <label>Eval Date: <input type="date" id="evalDate" /></label>
+      <label>Estimated D/C Date: <input type="date" id="dcDate" /></label>
+      <label>Current Date: <input type="date" id="currentDate" disabled /></label>
+    </div>
+
+    <div id="tasks"></div>
+
+    <div class="section">
+      <label for="patientGoal"><strong>Patient Goal (free text):</strong></label><br/>
+      <textarea id="patientGoal" placeholder="Enter patient goal here..."></textarea>
+    </div>
+
+    <div class="section checkbox-group">
+      <strong>Progress Status:</strong><br/>
+      <label><input type="radio" name="progressStatus" value="Progressing" checked /> Progressing</label>
+      <label><input type="radio" name="progressStatus" value="Not Progressing" /> Not Progressing</label>
+    </div>
+
+    <div class="section checkbox-group">
+      <strong>Barriers to Goals:</strong><br/>
+      <label><input type="checkbox" class="barrier" value="Weakness" checked /> Weakness</label>
+      <label><input type="checkbox" class="barrier" value="Deconditioning" checked /> Deconditioning</label>
+      <label><input type="checkbox" class="barrier" value="Balance Impairment" checked /> Balance Impairment</label>
+      <label><input type="checkbox" class="barrier" value="Limited ROM" checked /> Limited ROM</label>
+      <label><input type="checkbox" class="barrier" value="Pain" checked /> Pain</label>
+    </div>
+
+    <div class="section checkbox-group">
+      <strong>Interventions:</strong><br/>
+      <label><input type="checkbox" class="intervention" value="Therapeutic Exercise" checked /> Therapeutic Exercise</label>
+      <label><input type="checkbox" class="intervention" value="Therapeutic Activity" checked /> Therapeutic Activity</label>
+      <label><input type="checkbox" class="intervention" value="ADL Training" checked /> ADL Training</label>
+    </div>
+
+    <button onclick="generateSummary()">Generate Summary</button>
+
+    <textarea id="summaryOutput" readonly placeholder="Generated summary will appear here..."></textarea>
+    <button onclick="copySummary()">Copy Summary</button>
+  </div>
+
+  <script>
+    const correctPin = '1234';
+    const patients = [];
+    for(let i=100; i<=135; i++) patients.push('Room ' + i);
+    // Add a test room for quick testing
+    patients.push('Test Room');
+
+    const tasks = [
+      'Eating',
+      'Oral Hygiene',
+      'Upper Body Dressing',
+      'Lower Body Dressing',
+      'Footwear',
+      'Shower',
+      'Toilet Hygiene',
+      'Toilet Transfers'
+    ];
+
+    const scores = {
+      1: 'Dependent',
+      2: 'Substantial A',
+      3: 'Partial A',
+      4: 'Supervision/Touch A',
+      5: 'Setup A',
+      6: 'Independent',
+      88: 'Not Attempted',
+      9: 'Not Applicable',
+      7: 'Refused'
+    };
+
+    // Defaults for eval scores (editable, saved persistently)
+    const evalDefaults = {
+      'Eating': 4,
+      'Oral Hygiene': 4,
+      'Upper Body Dressing': 4,
+      'Lower Body Dressing': 2,
+      'Footwear': 2,
+      'Shower': 2,
+      'Toilet Hygiene': 2,
+      'Toilet Transfers': 3
+    };
+
+    // Default discharge goals all 6 (independent)
+    const dischargeDefault = 6;
+
+    let currentRoom = null;
+    let dataStore = {}; // Holds all rooms data persistently in localStorage
+
+    function login() {
+      const pin = document.getElementById('pinInput').value;
+      if (pin === correctPin) {
+        document.getElementById('app').style.display = 'block';
+        loadRoomSelector();
+      } else {
+        alert('Incorrect PIN');
+      }
+    }
+
+    function loadRoomSelector() {
+      const selector = document.getElementById('patientSelector');
+      selector.innerHTML = '';
+      patients.forEach(p => {
+        const opt = document.createElement('option');
+        opt.value = p;
+        opt.textContent = p;
+        selector.appendChild(opt);
+      });
+      currentRoom = patients[0];
+      selector.value = currentRoom;
+      loadRoomData(currentRoom);
+      attachRoomChangeHandler();
+      setTodayCurrentDate();
+    }
+
+    function attachRoomChangeHandler() {
+      const selector = document.getElementById('patientSelector');
+      selector.onchange = () => {
+        saveRoomData(currentRoom);
+        currentRoom = selector.value;
+        loadRoomData(currentRoom);
+        clearSummary();
+      };
+    }
+
+    function clearSummary() {
+      document.getElementById('summaryOutput').value = '';
+    }
+
+    function setTodayCurrentDate() {
+      const now = new Date();
+      const isoStr = now.toISOString().split('T')[0];
+      document.getElementById('currentDate').value = isoStr;
+    }
+
+    function scoreOptions(selected = null) {
+      return Object.entries(scores)
+        .map(([val, label]) => {
+          const valNum = Number(val);
+          const isSelected = valNum === selected ? 'selected' : '';
+          return `<option value="${valNum}" ${isSelected}>${valNum} - ${label}</option>`;
+        })
+        .join('');
+    }
+
+    function render() {
+      const tasksDiv = document.getElementById('tasks');
+      tasksDiv.innerHTML = '';
+      tasks.forEach(task => {
+        const div = document.createElement('div');
+        div.className = 'task';
+        div.innerHTML = `<strong>${task}</strong>
+          <div class="scores">
+            <label>Eval Score: <select class="evalScore" data-task="${task}">${scoreOptions()}</select></label>
+            <label>Discharge Goal: <select class="dcScore" data-task="${task}">${scoreOptions(6)}</select></label>
+            <label>Current Score: <select class="currentScore" data-task="${task}">${scoreOptions()}</select></label>
+          </div>`;
+        tasksDiv.appendChild(div);
+      });
+
+      // Add event listeners for auto-save on change
+      addAutoSaveListeners();
+    }
+
+    function addAutoSaveListeners() {
+      ['evalScore', 'dcScore', 'currentScore'].forEach(className => {
+        const selects = document.getElementsByClassName(className);
+        for (const select of selects) {
+          select.onchange = () => saveRoomData(currentRoom);
+        }
+      });
+      // Also add for patientGoal textarea
+      document.getElementById('patientGoal').oninput = () => saveRoomData(currentRoom);
+
+      // Progress Status radios
+      const progressRadios = document.getElementsByName('progressStatus');
+      progressRadios.forEach(radio => {
+        radio.onchange = () => saveRoomData(currentRoom);
+      });
+
+      // Barriers checkboxes
+      const barrierChecks = document.querySelectorAll('.barrier');
+      barrierChecks.forEach(cb => cb.onchange = () => saveRoomData(currentRoom));
+
+      // Interventions checkboxes
+      const interventionChecks = document.querySelectorAll('.intervention');
+      interventionChecks.forEach(cb => cb.onchange = () => saveRoomData(currentRoom));
+
+      // Dates
+      document.getElementById('evalDate').onchange = () => saveRoomData(currentRoom);
+      document.getElementById('dcDate').onchange = () => saveRoomData(currentRoom);
+    }
+
+    function getRoomDataKey(room) {
+      return 'irfQiTrackerData_' + room.replace(/\s/g, '_');
+    }
+
+    function saveRoomData(room) {
+      if (!room) return;
+      const data = {};
+
+      data.evalDate = document.getElementById('evalDate').value;
+      data.dcDate = document.getElementById('dcDate').value;
+
+      data.evalScores = {};
+      data.dcScores = {};
+      data.currentScores = {};
+
+      tasks.forEach(task => {
+        data.evalScores[task] = getSelectValue('evalScore', task);
+        data.dcScores[task] = getSelectValue('dcScore', task);
+        data.currentScores[task] = getSelectValue('currentScore', task);
+      });
+
+      data.patientGoal = document.getElementById('patientGoal').value;
+
+      const progressRadios = document.getElementsByName('progressStatus');
+      for (const r of progressRadios) {
+        if (r.checked) {
+          data.progressStatus = r.value;
+          break;
+        }
+      }
+
+      data.barriers = [];
+      document.querySelectorAll('.barrier').forEach(cb => {
+        if (cb.checked) data.barriers.push(cb.value);
+      });
+
+      data.interventions = [];
+      document.querySelectorAll('.intervention').forEach(cb => {
+        if (cb.checked) data.interventions.push(cb.value);
+      });
+
+      localStorage.setItem(getRoomDataKey(room), JSON.stringify(data));
+    }
+
+    function getSelectValue(className, task) {
+      const selects = document.getElementsByClassName(className);
+      for (const select of selects) {
+        if (select.dataset.task === task) {
+          return Number(select.value);
+        }
+      }
+      return null;
+    }
+
+    function loadRoomData(room) {
+      if (!room) return;
+      const key = getRoomDataKey(room);
+      const raw = localStorage.getItem(key);
+      let data = raw ? JSON.parse(raw) : null;
+
+      if (!data) {
+        // Initialize defaults for new room
+        data = {
+          evalDate: new Date().toISOString().split('T')[0],
+          dcDate: '',
+          evalScores: {},
+          dcScores: {},
+          currentScores: {},
+          patientGoal: '',
+          progressStatus: 'Progressing',
+          barriers: ['Weakness','Deconditioning','Balance Impairment','Limited ROM','Pain'],
+          interventions: ['Therapeutic Exercise','Therapeutic Activity','ADL Training']
+        };
+
+        // Set default eval scores
+        tasks.forEach(task => {
+          data.evalScores[task] = evalDefaults[task] || 4;
+          data.dcScores[task] = dischargeDefault;
+          data.currentScores[task] = null;
+        });
+      }
+
+      // Set dates
+      document.getElementById('evalDate').value = data.evalDate || new Date().toISOString().split('T')[0];
+      document.getElementById('dcDate').value = data.dcDate || '';
+      setTodayCurrentDate();
+
+      render();
+
+      // Set scores after render
+      tasks.forEach(task => {
+        setSelectValue('evalScore', task, data.evalScores[task]);
+        setSelectValue('dcScore', task, data.dcScores[task]);
+        setSelectValue('currentScore', task, data.currentScores[task]);
+      });
+
+      document.getElementById('patientGoal').value = data.patientGoal || '';
+
+      // Progress Status radios
+      const progressRadios = document.getElementsByName('progressStatus');
+      progressRadios.forEach(radio => {
+        radio.checked = (radio.value === data.progressStatus);
+      });
+
+      // Barriers checkboxes
+      document.querySelectorAll('.barrier').forEach(cb => {
+        cb.checked = data.barriers.includes(cb.value);
+      });
+
+      // Interventions checkboxes
+      document.querySelectorAll('.intervention').forEach(cb => {
+        cb.checked = data.interventions.includes(cb.value);
+      });
+
+      clearSummary();
+    }
+
+    function setSelectValue(className, task, val) {
+      const selects = document.getElementsByClassName(className);
+      for (const select of selects) {
+        if (select.dataset.task === task) {
+          select.value = val ?? '';
+          return;
+        }
+      }
+    }
+
+    function resetRoomData() {
+      if (!currentRoom) return;
+      // Remove stored data for this room and reload defaults
+      localStorage.removeItem(getRoomDataKey(currentRoom));
+      loadRoomData(currentRoom);
+    }
+
+    function generateSummary() {
+      const tasksDiv = document.getElementById('tasks');
+      const taskDivs = tasksDiv.getElementsByClassName('task');
+
+      let summary = '';
+
+      for (const div of taskDivs) {
+        const taskName = div.querySelector('strong').textContent;
+        const evalVal = div.querySelector('.evalScore').value;
+        const dcVal = div.querySelector('.dcScore').value;
+        const currentVal = div.querySelector('.currentScore').value;
+
+        const evalLabel = scores[evalVal] ?? evalVal;
+        const dcLabel = scores[dcVal] ?? dcVal;
+        const currentLabel = scores[currentVal] ?? currentVal;
+
+        summary += `${taskName}:\n` +
+                   `  Eval Score: ${evalVal} (${evalLabel})\n` +
+                   `  Discharge Goal: ${dcVal} (${dcLabel})\n` +
+                   `  Current Score: ${currentVal} (${currentLabel})\n\n`;
+      }
+
+      // Patient Goal
+      const patientGoal = document.getElementById('patientGoal').value.trim();
+      if (patientGoal) {
+        summary += `Patient Goal:\n  ${patientGoal}\n\n`;
+      }
+
+      // Progress Status
+      const progressElems = document.getElementsByName('progressStatus');
+      let progressStatus = 'Progressing';
+      for (const el of progressElems) {
+        if (el.checked) {
+          progressStatus = el.value;
+          break;
+        }
+      }
+      summary += `Progress Status: ${progressStatus}\n\n`;
+
+      // Barriers
+      const barrierElems = document.querySelectorAll('.barrier');
+      const selectedBarriers = [];
+      barrierElems.forEach(el => {
+        if (el.checked) selectedBarriers.push(el.value);
+      });
+      summary += `Barriers to Goals: ${selectedBarriers.join(', ') || 'None'}\n\n`;
+
+      // Interventions
+      const interventionElems = document.querySelectorAll('.intervention');
+      const selectedInterventions = [];
+      interventionElems.forEach(el => {
+        if (el.checked) selectedInterventions.push(el.value);
+      });
+      summary += `Interventions: ${selectedInterventions.join(', ') || 'None'}\n`;
+
+      document.getElementById('summaryOutput').value = summary;
+    }
+
+    function copySummary() {
+      const summaryText = document.getElementById('summaryOutput').value;
+      if (!summaryText) {
+        alert('Please generate the summary first.');
+        return;
+      }
+      navigator.clipboard.writeText(summaryText)
+        .then(() => alert('Summary copied to clipboard!'))
+        .catch(() => alert('Failed to copy summary.'));
+    }
+  </script>
+</body>
+</html>
